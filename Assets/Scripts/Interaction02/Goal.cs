@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using System;
 
 public class Goal : MonoBehaviour
@@ -11,6 +12,13 @@ public class Goal : MonoBehaviour
     // The radius in which the goal triggers
     [SerializeField]
     public float goalRadius = 1.0f;
+    
+    // The win screen shown when the goal is reached (hidden by default in the scene)
+    [SerializeField]
+    public GameObject winScreen = null;
+    
+    // makes sure the goal only triggers once
+    private bool _goalReached = false;
     
     void Start()
     {
@@ -31,7 +39,21 @@ public class Goal : MonoBehaviour
     // This method is called when the goal is reached
     void OnGoal()
     {
+        if (this._goalReached)
+            return;
+        this._goalReached = true;
+        
         Debug.Log("GOAL REACHED!!!!!");
+        
+        // show the win screen
+        if (this.winScreen != null)
+            this.winScreen.SetActive(true);
+    }
+    
+    // Called by the continue button on the win screen
+    public void ContinueButtonClicked()
+    {
+        SceneManager.LoadScene("MainScene");
     }
     
 }
