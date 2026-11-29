@@ -268,7 +268,7 @@ public class Mouse : MonoBehaviour
         if (this.volumePanel != null) {
             RectTransform parent = this.volumePanel.transform.parent.GetComponent<RectTransform>();
             RectTransform volumePanelRect = this.volumePanel.GetComponent<RectTransform>();
-            volumePanelRect.sizeDelta = new Vector2(parent.rect.width * volume, volumePanelRect.sizeDelta.y);
+            volumePanelRect.sizeDelta = new Vector2(volumePanelRect.sizeDelta.x, parent.rect.height * volume);
         }
         
         // initialize current velocity
@@ -288,6 +288,14 @@ public class Mouse : MonoBehaviour
         
         // set the current velocity
         this.GetComponent<Rigidbody>().linearVelocity = velocity;
+        
+        // face the direction of movement, rotating only around the y-axis
+        Vector3 heading = new Vector3(velocity.x, 0.0f, velocity.z);
+        if (heading.sqrMagnitude > 0.0001f)
+        {
+            Quaternion targetRotation = Quaternion.Euler(0.0f, Mathf.Atan2(heading.x, heading.z) * Mathf.Rad2Deg, 0.0f);
+            this.transform.rotation = Quaternion.Slerp(this.transform.rotation, targetRotation, Time.deltaTime * 10.0f);
+        }
     }
     
 }
