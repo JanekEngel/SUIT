@@ -5,121 +5,218 @@ using UnityEngine.SceneManagement;
 
 public class Interaction01 : MonoBehaviour
 {
+    [System.Serializable]
+    public class RotationTarget
+    {
+        public float x, y, z;               // target orientation in degrees (Euler)
+        public string digit = "";           // digit shown in the inventory square
+        public GameObject inventorySlot;    // top-left square, activated on discovery
+    }
+
+    // Discovery popup messages, one per target (in targets order)
+    private static readonly string[] DiscoveryMessages =
+        { "Nummer 1 entdeckt!", "Nummer 2 entdeckt!", "Nummer 3 entdeckt!" };
+
+    private const float PopupDuration = 3f; // seconds the discovery popup stays visible
+
     [Header("Rotation Settings")]
-    public float rotationThreshold = 5f; // Threshold for "close to zero" rotation in degrees
-    
+    public float rotationThreshold = 5f; // max viewpoint error in deg (viewing-axis spins ignored)
+    public RotationTarget[] targets;     // all rotation triggers, active simultaneously
+
     [Header("Timer Settings")]
-    public float countdownDuration = 3f; // Countdown from 3 to 0
-    
+    public float countdownDuration = 3f; // hold time per target
+
     [Header("UI References")]
-    public TextMeshProUGUI countdownText; // Reference to the Countdown TMP-Text
-    public TextMeshProUGUI completeDialogueText; // Reference to the CompleteDialogue TMP-Text
-    public Button continueButton; // Reference to the ContinueButton
-    
-    private bool isCountingDown = false;
-    private float currentTimer = 0f;
-    private bool hasDiscovered = false;
-    
+    public TextMeshProUGUI countdownText;
+    public TextMeshProUGUI discoveryPopupText;
+    public TextMeshProUGUI completeDialogueText;
+    public Button continueButton;
+
+    private class TargetState
+    {
+        public bool isCountingDown;
+        public float timer;
+        public bool hasDiscovered;
+    }
+
+    private TargetState[] states;
+    private Quaternion[] expectedRotation;
+    private float popupTimer;
+
     void Start()
     {
         Input.gyro.enabled = true;
-        
-        // Rotate object by random angles between 30 and 330 degrees on all 3 axes
-        float randomX = Random.Range(30f, 330f);
-        float randomY = Random.Range(30f, 330f);
-        float randomZ = Random.Range(30f, 330f);
-        transform.localEulerAngles = new Vector3(randomX, randomY, randomZ);
-        
+
+        // Initial rotation, far from every target: polar angle 45 deg from the viewing
+        // axis, while target polars are 0/90/150 deg (threshold 2 deg) - never starts solved.
+        transform.localEulerAngles = new Vector3(45f, 0f, 0f);
+
+        states = new TargetState[targets.Length];
+        expectedRotation = new Quaternion[targets.Length];
+        for (int i = 0; i < targets.Length; i++)
+        {
+            states[i] = new TargetState { timer = countdownDuration };
+
+            // Target orientation in world space (object is unparented: local = world)
+            Quaternion expectedLocal = Quaternion.Euler(targets[i].x, targets[i].y, targets[i].z);
+            expectedRotation[i] = transform.parent != null
+                ? transform.parent.rotation * expectedLocal
+                : expectedLocal;
+
+            if (targets[i].inventorySlot != null)
+            {
+                // Digit from the inspector; includeInactive because slots start deactivated
+                TextMeshProUGUI digitText = targets[i].inventorySlot.GetComponentInChildren<TextMeshProUGUI>(true);
+                if (digitText != null)
+                    digitText.text = targets[i].digit;
+
+                targets[i].inventorySlot.SetActive(false);
+            }
+        }
+
         // Hide all UI elements at start
         countdownText.gameObject.SetActive(false);
+        discoveryPopupText.gameObject.SetActive(false);
         completeDialogueText.gameObject.SetActive(false);
         continueButton.gameObject.SetActive(false);
     }
 
     void Update()
     {
+        // Gyro rate: device space -> Unity space -> camera frame (camera looks along y:180),
+        // applied as a world-space rotation.
         Vector3 gyroRate = Input.gyro.rotationRateUnbiased * Mathf.Rad2Deg;
-
-        // 1) gyro space (left-handed) -> Unity space (right-handed)
-        Vector3 unityRate = new Vector3(-gyroRate.x, -gyroRate.y, gyroRate.z);
-
-        // 2) rotate the vector into the camera's frame (camera looks along y:180)
-        Quaternion cam = Quaternion.Euler(0, 180, 0);
-        Vector3 rot = cam * unityRate * Time.deltaTime;
-
-        // deltas are now in world axes, so rotate in world space
+        Vector3 rot = Quaternion.Euler(0, 180, 0) * new Vector3(-gyroRate.x, -gyroRate.y, gyroRate.z) * Time.deltaTime;
         transform.Rotate(rot, Space.World);
-        
-        // Get current rotation
-        Vector3 currentRotation = transform.localEulerAngles;
-        
-        // Normalize angles to -180 to 180 range
-        float xRotation = NormalizeAngle(currentRotation.x);
-        float yRotation = NormalizeAngle(currentRotation.y);
-        
-        // Check if rotation is close to zero on x any y ignoring z
-        bool isCloseToZero = Mathf.Abs(xRotation) < rotationThreshold && Mathf.Abs(yRotation) < rotationThreshold;
-        
-        // Handle timer logic - only if not already discovered
-        if (isCloseToZero && !hasDiscovered)
+
+        // Check every trigger. Rolling the device around its normal spins the fruit around
+        // the viewing axis (world Z); OrientationError ignores that screen-plane spin, so
+        // only real viewpoint deviations count against rotationThreshold. The countdown
+        // display is updated in the same loop (each iteration only reads its own state).
+        bool anyCounting = false;
+        for (int i = 0; i < targets.Length; i++)
         {
-            if (!isCountingDown)
+            bool isCorrect = OrientationError(transform.rotation, expectedRotation[i]) < rotationThreshold;
+            UpdateTarget(i, isCorrect);
+
+            if (states[i].isCountingDown)
             {
-                // Start countdown
-                isCountingDown = true;
-                currentTimer = countdownDuration;
-                
-                // Show timer
-                countdownText.gameObject.SetActive(true);
-            }
-            
-            // Update timer
-            if (isCountingDown)
-            {
-                currentTimer -= Time.deltaTime;
-                
-                if (currentTimer <= 0f)
-                {
-                    currentTimer = 0f;
-                    hasDiscovered = true;
-                    isCountingDown = false;
-                    
-                    // Hide timer, show discovery message in panel
-                    countdownText.gameObject.SetActive(false);
-                    completeDialogueText.gameObject.SetActive(true); 
-                    continueButton.gameObject.SetActive(true);
-                }
-                else
-                {
-                    // Update timer display - show integer seconds
-                    int displayValue = Mathf.CeilToInt(currentTimer);
-                    countdownText.text = displayValue.ToString();
-                }
+                anyCounting = true;
+                countdownText.text = Mathf.CeilToInt(states[i].timer).ToString();
             }
         }
-        else
+        if (anyCounting != countdownText.gameObject.activeSelf)
+            countdownText.gameObject.SetActive(anyCounting);
+
+        // Discovery popup auto-hide
+        if (popupTimer > 0f)
         {
-            // Rotation is not close to zero - reset timer only if not already discovered
-            if (isCountingDown && !hasDiscovered)
+            popupTimer -= Time.deltaTime;
+            if (popupTimer <= 0f)
             {
-                isCountingDown = false;
-                currentTimer = countdownDuration;
-                
-                // Hide timer
-                countdownText.gameObject.SetActive(false);
+                popupTimer = 0f;
+                discoveryPopupText.gameObject.SetActive(false);
             }
         }
     }
-    
-    // Helper method to normalize angles to -180 to 180 range
-    float NormalizeAngle(float angle)
+
+    // Orientation error ignoring spins around the viewing axis (world +Z, the axis the
+    // game camera looks along): the relative rotation must keep that axis fixed.
+    // Screen-plane spins (device-normal roll) keep it fixed (error 0); a wrong viewpoint
+    // moves it and is returned in degrees [0, 180].
+    private float OrientationError(Quaternion actual, Quaternion expected)
     {
-        angle = angle % 360f;
-        if (angle > 180f)
+        Quaternion relative = actual * Quaternion.Inverse(expected);
+        return Vector3.Angle(relative * Vector3.forward, Vector3.forward);
+    }
+
+    private void UpdateTarget(int index, bool isCorrect)
+    {
+        TargetState state = states[index];
+
+        if (isCorrect && !state.hasDiscovered)
         {
-            angle -= 360f;
+            if (!state.isCountingDown)
+            {
+                state.isCountingDown = true;
+                state.timer = countdownDuration;
+            }
+
+            state.timer -= Time.deltaTime;
+
+            if (state.timer <= 0f)
+            {
+                state.timer = 0f;
+                state.hasDiscovered = true;
+                state.isCountingDown = false;
+                OnDiscovered(index);
+            }
         }
-        return angle;
+        else if (state.isCountingDown) // hasDiscovered implies !isCountingDown
+        {
+            // Orientation left the target - reset timer
+            state.isCountingDown = false;
+            state.timer = countdownDuration;
+        }
+    }
+
+    private void OnDiscovered(int index)
+    {
+        // Inventory: the digit square appears and stays
+        if (targets[index].inventorySlot != null)
+            targets[index].inventorySlot.SetActive(true);
+
+        bool allDiscovered = true;
+        foreach (TargetState s in states)
+            if (!s.hasDiscovered) { allDiscovered = false; break; }
+
+        if (allDiscovered)
+        {
+            // Last discovery: no popup, permanent completion screen instantly
+            popupTimer = 0f;
+            discoveryPopupText.gameObject.SetActive(false);
+            completeDialogueText.gameObject.SetActive(true);
+            continueButton.gameObject.SetActive(true);
+            return;
+        }
+
+        // Discovery popup with the hardcoded message, auto-hides after PopupDuration
+        discoveryPopupText.text = DiscoveryMessages[index % DiscoveryMessages.Length];
+        discoveryPopupText.gameObject.SetActive(true);
+        popupTimer = PopupDuration;
+    }
+
+    // --- Debug orientation readout (OnGUI draws on screen; no scene UI needed) ---
+    private const bool ShowDebugOrientation = false;
+
+    void OnGUI()
+    {
+        if (!ShowDebugOrientation)
+            return;
+
+        Vector3 e = transform.localEulerAngles;
+        string text = string.Format("X {0:0.0}  Y {1:0.0}  Z {2:0.0}\nPolar {3:0.0}",
+            Mathf.DeltaAngle(0f, e.x), Mathf.DeltaAngle(0f, e.y), Mathf.DeltaAngle(0f, e.z),
+            PolarAngleFromViewingAxis(transform.forward));
+
+        if (expectedRotation != null)
+        {
+            text += "\nErr";
+            for (int i = 0; i < expectedRotation.Length; i++)
+                text += string.Format("  T{0} {1:0.0}", i + 1, OrientationError(transform.rotation, expectedRotation[i]));
+        }
+
+        GUIStyle style = new GUIStyle(GUI.skin.label);
+        style.fontSize = 36;
+        style.normal.textColor = Color.yellow;
+        GUI.Label(new Rect(20, Screen.height - 170, Screen.width - 40, 160), text, style);
+    }
+
+    // Angle between a world direction and the viewing axis (world +Z), degrees [0, 180].
+    // Used by the debug readout only.
+    private float PolarAngleFromViewingAxis(Vector3 worldDirection)
+    {
+        return Mathf.Acos(Mathf.Clamp(Vector3.Dot(worldDirection.normalized, Vector3.forward), -1f, 1f)) * Mathf.Rad2Deg;
     }
 
     public void ContinueButtonClicked()
